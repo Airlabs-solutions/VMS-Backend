@@ -12,6 +12,9 @@ const fuelSchema = new Schema(
     costHalalas: { type: Number, required: true, min: 0 },
     odometerKm: { type: Number, required: true, min: 0 },
     station: { type: String, trim: true },
+    fuelGrade: { type: String, trim: true },
+    externalRef: { type: String, trim: true },
+    source: { type: String, enum: ["manual", "waie_import", "waie_api"], default: "manual" },
     fileIds: [{ type: Schema.Types.ObjectId, ref: "FileAsset" }],
     approvalStatus: { type: String, enum: FUEL_APPROVAL, default: "approved" },
   },
@@ -20,12 +23,13 @@ const fuelSchema = new Schema(
 fuelSchema.plugin(tenantPlugin);
 fuelSchema.plugin(auditPlugin);
 fuelSchema.index({ companyId: 1, vehicleId: 1, date: -1 });
+fuelSchema.index({ companyId: 1, externalRef: 1 }, { unique: true, sparse: true });
 
 const violationSchema = new Schema(
   {
     vehicleId: { type: Schema.Types.ObjectId, ref: "Vehicle", required: true },
     driverId: { type: Schema.Types.ObjectId, ref: "Driver" },
-    number: { type: String, required: true, trim: true },
+    number: { type: String, trim: true },
     date: { type: Date, required: true },
     type: { type: String, required: true, trim: true },
     amountHalalas: { type: Number, required: true, min: 0 },
@@ -36,7 +40,7 @@ const violationSchema = new Schema(
 );
 violationSchema.plugin(tenantPlugin);
 violationSchema.plugin(auditPlugin);
-violationSchema.index({ companyId: 1, number: 1 }, { unique: true });
+violationSchema.index({ companyId: 1, number: 1 }, { unique: true, sparse: true });
 violationSchema.index({ companyId: 1, vehicleId: 1, date: -1 });
 violationSchema.index({ companyId: 1, status: 1 });
 

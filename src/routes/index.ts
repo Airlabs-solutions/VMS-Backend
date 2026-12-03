@@ -1,8 +1,9 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import multer from "multer";
 import { z } from "zod";
-import { LICENSE_TYPES, MAX_UPLOAD_BYTES, MODULES, type Module } from "../config/constants";
+import { LICENSE_TYPES, MAX_UPLOAD_BYTES, MODULES } from "../config/constants";
 import { env } from "../config/env";
+import { resolveCompanyLimits, resolveCompanyModules } from "../core/tenant/limits";
 import { asyncHandler } from "../lib/asyncHandler";
 import { requestContext } from "../lib/context";
 import { AppError } from "../lib/errors";
@@ -82,6 +83,7 @@ import {
   updateViolation,
   violationBody,
 } from "../modules/operations/service";
+import { commitWaieFuelImport, previewWaieFuelImport, waieCommitBody, waieFuelTemplate } from "../modules/operations/waieImport";
 import { attention, costs, search, summary, unpaid } from "../modules/dashboard/service";
 import { runReport } from "../modules/reports/service";
 import {
@@ -259,7 +261,7 @@ export function mountRoutes(router: Router) {
     const permissions = await resolveUserPermissions(user.role, req.ctx?.companyId ?? undefined);
     const modules = company?.modules && company.modules.length > 0
       ? company.modules
-      : (user.role === "super_admin" ? ["fleet", "equipment", "hr", "payroll"] : ["fleet"]);
+      : (user.role === "super_admin" ? [...MODULES] : resolveCompanyModules(company));
 
     res.json({
       data: {
@@ -271,19 +273,21 @@ export function mountRoutes(router: Router) {
         companyName: company?.name ?? null,
         modules,
         permissions,
-        limits: company?.limits ?? {
-          vehicles: company?.maxVehicles ?? 500,
-          equipment: 0,
-          employees: 0,
-          adminSeats: 5,
-          smsCredits: company?.smsCredits ?? 0,
-          storageMb: 5120,
-        },
+        limits: resolveCompanyLimits(company),
         driverId: req.ctx?.driverId ?? null,
         supportGrantId: req.ctx?.supportGrantId ?? null,
       },
     });
   }));
+
+  const limitsSchema = z.object({
+    vehicles: z.coerce.number().int().min(1).optional(),
+    equipment: z.coerce.number().int().min(0).optional(),
+    employees: z.coerce.number().int().min(0).optional(),
+    adminSeats: z.coerce.number().int().min(1).optional(),
+    smsCredits: z.coerce.number().int().min(0).optional(),
+    storageMb: z.coerce.number().int().min(100).optional(),
+  }).optional();
 
   // Platform Management (Super Admin)
   router.get("/platform/companies", authenticate, requireRole("super_admin"), asyncHandler(async (_req, res) => {
@@ -294,14 +298,7 @@ export function mountRoutes(router: Router) {
       name: z.string().trim().min(1).max(160),
       plan: z.string().trim().max(40).optional(),
       modules: z.array(z.enum(MODULES)).optional(),
-      limits: z.object({
-        vehicles: z.coerce.number().int().min(1).optional(),
-        equipment: z.coerce.number().int().min(0).optional(),
-        employees: z.coerce.number().int().min(0).optional(),
-        adminSeats: z.coerce.number().int().min(1).optional(),
-        smsCredits: z.coerce.number().int().min(0).optional(),
-        storageMb: z.coerce.number().int().min(100).optional(),
-      }).optional(),
+      limits: limitsSchema,
       maxVehicles: z.coerce.number().int().min(1).max(500).optional(),
       smsSenderName: z.string().trim().max(11).optional(),
       smsCredits: z.coerce.number().int().min(0).optional(),
@@ -314,14 +311,7 @@ export function mountRoutes(router: Router) {
       name: z.string().trim().min(1).max(160).optional(),
       status: z.enum(["active", "suspended"]).optional(),
       modules: z.array(z.enum(MODULES)).optional(),
-      limits: z.object({
-        vehicles: z.coerce.number().int().min(1).optional(),
-        equipment: z.coerce.number().int().min(0).optional(),
-        employees: z.coerce.number().int().min(0).optional(),
-        adminSeats: z.coerce.number().int().min(1).optional(),
-        smsCredits: z.coerce.number().int().min(0).optional(),
-        storageMb: z.coerce.number().int().min(100).optional(),
-      }).optional(),
+      limits: limitsSchema,
       subscription: z.object({
         plan: z.string().optional(),
         status: z.enum(["trial", "active", "suspended", "expired"]).optional(),
@@ -336,7 +326,8 @@ export function mountRoutes(router: Router) {
       driverPasswordLogin: z.boolean().optional(),
       confirmDowngrade: z.boolean().optional(),
     }), req.body);
-    const actor = req.ctx ? { id: req.ctx.userId, email: req.ctx.role } : undefined;
+    const actorUser = req.ctx ? await User.findById(req.ctx.userId).select("email").lean() : null;
+    const actor = req.ctx ? { id: req.ctx.userId, email: actorUser?.email ?? req.ctx.role } : undefined;
     res.json({ data: await updateCompany(String(req.params.id), body, actor) });
   }));
   router.get("/platform/companies/:id/audit", authenticate, requireRole("super_admin"), asyncHandler(async (req, res) => {
@@ -620,6 +611,19 @@ export function mountRoutes(router: Router) {
     res.json({ data: await setFuelApproval(String(req.params.id), body.approvalStatus) });
   }));
   router.get("/fuel/export.xlsx", ...fleetAdmin, asyncHandler(async (_req, res) => exportRows(res, "fuel")));
+  router.get("/fuel/import/template", ...fleetAdmin, asyncHandler(async (_req, res) => {
+    const buffer = await waieFuelTemplate();
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", 'attachment; filename="waie-fuel-template.xlsx"');
+    res.send(buffer);
+  }));
+  router.post("/fuel/import/preview", ...fleetAdmin, requirePermission("fleet.fuel.write"), uploadSingle("file"), asyncHandler(async (req, res) => {
+    if (!req.file) throw new AppError(400, "INVALID_FILE", "Choose a WAIE .xlsx or .csv file to preview");
+    res.json({ data: await previewWaieFuelImport(req.file.buffer, req.file.originalname) });
+  }));
+  router.post("/fuel/import/commit", ...fleetAdmin, requirePermission("fleet.fuel.write"), asyncHandler(async (req, res) => {
+    res.status(201).json({ data: await commitWaieFuelImport(parse(waieCommitBody, req.body)) });
+  }));
 
   router.get("/violations", ...fleetAdmin, requirePermission("fleet.violation.read"), asyncHandler(async (req, res) => res.json(await listViolations(paging(req.query as Record<string, unknown>)))));
   router.post("/violations", ...fleetAdmin, requirePermission("fleet.violation.write"), asyncHandler(async (req, res) => res.status(201).json({ data: await createViolation(parse(violationBody, req.body)) })));
@@ -713,24 +717,7 @@ export function mountRoutes(router: Router) {
     res.json({ data: await verifyMyProfile() });
   }));
   router.post("/me/photo", authenticate, requireRole("driver"), uploadSingle("file"), asyncHandler(async (req, res) => {
-    const saved = req.ctx;
-    const run = async () => {
-      const store = requestContext.getStore();
-      if (store && saved) {
-        store.userId ??= saved.userId;
-        store.role ??= saved.role;
-        store.companyId ??= saved.companyId;
-        store.driverId ??= saved.driverId;
-      }
-      res.json({ data: await uploadMyPhoto(req.file) });
-    };
-    if (requestContext.getStore() || !saved) await run();
-    else {
-      await requestContext.run(
-        { userId: saved.userId, role: saved.role, companyId: saved.companyId, driverId: saved.driverId },
-        run,
-      );
-    }
+    res.json({ data: await uploadMyPhoto(req.file) });
   }));
   router.get("/me/messages/unread", authenticate, requireRole("driver"), asyncHandler(async (_req, res) => {
     res.json({ data: await myUnread() });
@@ -742,24 +729,7 @@ export function mountRoutes(router: Router) {
     res.json({ data: await myMessageFile(String(req.params.id)) });
   }));
   router.post("/me/messages/files", authenticate, requireRole("driver"), uploadSingle("file"), asyncHandler(async (req, res) => {
-    const saved = req.ctx;
-    const run = async () => {
-      const store = requestContext.getStore();
-      if (store && saved) {
-        store.userId ??= saved.userId;
-        store.role ??= saved.role;
-        store.companyId ??= saved.companyId;
-        store.driverId ??= saved.driverId;
-      }
-      res.status(201).json({ data: await uploadMyMessageFile(req.file) });
-    };
-    if (requestContext.getStore() || !saved) await run();
-    else {
-      await requestContext.run(
-        { userId: saved.userId, role: saved.role, companyId: saved.companyId, driverId: saved.driverId },
-        run,
-      );
-    }
+    res.status(201).json({ data: await uploadMyMessageFile(req.file) });
   }));
   router.post("/me/messages", authenticate, requireRole("driver"), asyncHandler(async (req, res) => {
     const body = parse(z.object({

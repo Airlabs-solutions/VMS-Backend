@@ -33,21 +33,29 @@ export async function authenticate(req: Request, _res: Response, next: NextFunct
     store.driverId = payload.driverId;
 
     if (payload.supportGrantId) {
+      let grant: GrantLean | null = null;
       store.internal = true;
       store.skipTenant = true;
-      const grant = await SupportGrant.findById(payload.supportGrantId).lean<GrantLean | null>();
-      store.internal = false;
-      store.skipTenant = false;
+      try {
+        grant = await SupportGrant.findById(payload.supportGrantId).lean<GrantLean | null>();
+      } finally {
+        store.internal = false;
+        store.skipTenant = false;
+      }
       if (!grant || grant.revokedAt || grant.expiresAt.getTime() < Date.now()) {
         throw new AppError(403, "SUPPORT_EXPIRED", "Support access has expired");
       }
       store.companyId = String(grant.companyId);
       store.supportGrantId = payload.supportGrantId;
     } else if (payload.role === "super_admin") {
+      let company: { _id: unknown } | null = null;
       store.skipTenant = true;
       store.internal = true;
-      const company = await Company.findOne({ status: "active" }).sort({ createdAt: 1 }).select("_id").lean();
-      store.internal = false;
+      try {
+        company = await Company.findOne({ status: "active" }).sort({ createdAt: 1 }).select("_id").lean();
+      } finally {
+        store.internal = false;
+      }
       store.supportGrantId = null;
       if (company) {
         store.companyId = String(company._id);

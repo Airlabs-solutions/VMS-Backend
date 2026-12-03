@@ -6,7 +6,7 @@ import { escapeRegex, listArgs, listResult, readSheetRows, workbookBuffer, write
 import { dateDto, sid, statusDto } from "../../lib/present";
 import { isDuplicateKey, withTransaction } from "../../lib/tenantPlugin";
 import { requireCompanyId } from "../../lib/context";
-import { Company } from "../companies/model";
+import { assertWithinLimit } from "../../core/tenant/limits";
 import { Assignment, Driver } from "../drivers/model";
 import { InsurancePolicy } from "../insurance/model";
 import { Istimara } from "../istimara/model";
@@ -101,12 +101,7 @@ function vehicleDto(vehicle: {
 }
 
 async function assertCapacity(extra: number) {
-  const company = await Company.findById(requireCompanyId()).lean();
-  if (!company) throw notFound("Company");
-  const count = await Vehicle.countDocuments();
-  if (count + extra > company.maxVehicles) {
-    throw new AppError(409, "VEHICLE_LIMIT", `This company can store ${company.maxVehicles} vehicles`);
-  }
+  await assertWithinLimit(requireCompanyId(), "vehicles", extra);
 }
 
 function filterOf(query: ListQuery) {

@@ -7,6 +7,7 @@ const vehicleSchema = new Schema(
   {
     name: { type: String, trim: true, default: "" },
     plateNumber: { type: String, required: true, uppercase: true, trim: true },
+    waieTagId: { type: String, uppercase: true, trim: true },
     make: { type: String, required: true, trim: true },
     modelName: { type: String, required: true, trim: true },
     year: { type: Number, required: true },

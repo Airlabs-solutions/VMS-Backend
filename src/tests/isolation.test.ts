@@ -5,20 +5,12 @@ import request from "supertest";
 import { MongoMemoryReplSet } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { createApp } from "../app";
-import { requestContext } from "../lib/context";
 import { hashPassword } from "../modules/auth/service";
 import { Company } from "../modules/companies/model";
 import { User } from "../modules/users/model";
 
 let replSet: MongoMemoryReplSet;
 const app = createApp();
-
-async function csrfOf(agent: request.SuperAgentTest) {
-  const response = await agent.post("/api/v1/auth/login").send({ email: "unused@example.com", password: "nope" });
-  void response;
-  const raw = agent.jar.getCookie("vms_admin_csrf", { domain: "127.0.0.1", path: "/", script: false, secure: false });
-  return raw?.value;
-}
 
 describe("tenant isolation", () => {
   beforeAll(async () => {
@@ -134,6 +126,3 @@ describe("tenant isolation", () => {
     expect(eqCreated.status, JSON.stringify(eqCreated.body)).toBe(201);
   });
 });
-
-void requestContext;
-void csrfOf;

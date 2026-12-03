@@ -4,7 +4,7 @@ import { getCtx } from "../../lib/context";
 const auditSchema = new Schema({
   companyId: { type: Schema.Types.ObjectId, ref: "Company", index: true },
   actorId: { type: Schema.Types.ObjectId, ref: "User" },
-  action: { type: String, enum: ["create", "update", "delete"], required: true },
+  action: { type: String, enum: ["create", "update", "delete", "read"], required: true },
   collectionName: { type: String, required: true },
   docId: { type: String },
   before: { type: Schema.Types.Mixed },
@@ -16,11 +16,14 @@ const auditSchema = new Schema({
 
 auditSchema.index({ companyId: 1, at: -1 });
 
-auditSchema.pre("find", function scopeAudit() {
+function scopeAudit(this: { where: (filter: Record<string, unknown>) => unknown }) {
   const ctx = getCtx();
   if (ctx.companyId && !ctx.skipTenant && !ctx.internal) {
     this.where({ companyId: ctx.companyId });
   }
-});
+}
+
+auditSchema.pre("find", scopeAudit);
+auditSchema.pre("countDocuments", scopeAudit);
 
 export const AuditLog = model("AuditLog", auditSchema);

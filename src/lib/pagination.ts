@@ -105,9 +105,9 @@ export async function readSheetRows(buffer: Buffer): Promise<Record<string, stri
   return rows;
 }
 
-export async function workbookBuffer(columns: string[], sample: string[][]): Promise<Buffer> {
+export async function workbookBuffer(columns: string[], sample: string[][], sheetName = "Data"): Promise<Buffer> {
   const workbook = new ExcelJS.Workbook();
-  const sheet = workbook.addWorksheet("Vehicles");
+  const sheet = workbook.addWorksheet(sheetName);
   sheet.addRow(columns);
   for (const line of sample) sheet.addRow(line);
   sheet.getRow(1).font = { bold: true };

@@ -27,7 +27,8 @@ import {
   mobilizationBody,
 } from "../modules/equipment/service";
 import { Client, Project } from "../core/clients/model";
-import { requestContext } from "../lib/context";
+import { Employee } from "../core/employees/model";
+import { resolveCompanyLimits, resolveCompanyModules } from "../core/tenant/limits";
 
 describe("Phase 1 - HR Core Module (Permissions, Registry, Schemas & Tenant Isolation)", () => {
   it("registers all HR compliance document types with alert offsets", () => {
@@ -109,10 +110,36 @@ describe("Phase 1 - HR Core Module (Permissions, Registry, Schemas & Tenant Isol
       muqeemReference: "MQ-44102",
     });
     expect(sponsorParsed.success).toBe(true);
+
+    // Invalid payloads must be rejected
+    expect(
+      employeeCreateBody.safeParse({
+        nameEn: "Khalid",
+        joinDate: "2026-01-15",
+        mobile: "+966512345678",
+        iqamaNumber: "123", // invalid Iqama
+        iqamaExpiry: "2027-06-30",
+      }).success,
+    ).toBe(false);
+
+    // Optional employeeNumber (auto-generated on server) is accepted
+    expect(
+      employeeCreateBody.safeParse({
+        nameEn: "Khalid Al-Otaibi",
+        joinDate: "2026-01-15",
+        mobile: "+966512345678",
+        iqamaNumber: "1098765432",
+        iqamaExpiry: "2027-06-30",
+      }).success,
+    ).toBe(true);
+
+    // Default tenant limits & modules are resolved consistently
+    expect(resolveCompanyModules(null)).toEqual(["fleet"]);
+    expect(resolveCompanyLimits(null)).toMatchObject({ vehicles: 500, equipment: 200, employees: 500 });
   });
 
-  it("enforces tenantPlugin on all HR collections (companyId path and pre-hooks)", () => {
-    for (const model of [Sponsorship, EmploymentContract, SalaryStructure, EmployeeEvent, HrLookup]) {
+  it("enforces tenantPlugin on all HR collections including Employee", () => {
+    for (const model of [Employee, Sponsorship, EmploymentContract, SalaryStructure, EmployeeEvent, HrLookup]) {
       expect(model.schema.path("companyId")).toBeDefined();
       expect(model.schema.path("createdBy")).toBeDefined();
     }

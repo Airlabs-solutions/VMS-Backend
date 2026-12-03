@@ -7,31 +7,50 @@ import { Vehicle } from "../../modules/vehicles/model";
 
 export type LimitResource = "vehicles" | "equipment" | "employees" | "adminSeats";
 
-export async function assertWithinLimit(companyId: string, resource: LimitResource): Promise<void> {
-  const company = await Company.findById(companyId).select("limits maxVehicles").lean();
+export function resolveCompanyModules(company?: { modules?: string[] | null } | null): string[] {
+  return company?.modules && company.modules.length > 0 ? company.modules : ["fleet"];
+}
+
+export function resolveCompanyLimits(company?: {
+  maxVehicles?: number | null;
+  smsCredits?: number | null;
+  limits?: {
+    vehicles?: number;
+    equipment?: number;
+    employees?: number;
+    adminSeats?: number;
+    smsCredits?: number;
+    storageMb?: number;
+  } | null;
+} | null) {
+  return {
+    vehicles: company?.limits?.vehicles ?? company?.maxVehicles ?? 500,
+    equipment: company?.limits?.equipment ?? 200,
+    employees: company?.limits?.employees ?? 500,
+    adminSeats: company?.limits?.adminSeats ?? 5,
+    smsCredits: company?.limits?.smsCredits ?? company?.smsCredits ?? 0,
+    storageMb: company?.limits?.storageMb ?? 5120,
+  };
+}
+
+export async function assertWithinLimit(companyId: string, resource: LimitResource, extra = 1): Promise<void> {
+  const company = await Company.findById(companyId).select("limits maxVehicles smsCredits").lean();
   if (!company) {
     throw new AppError(404, "NOT_FOUND", "Company was not found");
   }
 
-  const limits = company.limits || {
-    vehicles: company.maxVehicles || 500,
-    equipment: 200,
-    employees: 500,
-    adminSeats: 5,
-    smsCredits: 0,
-    storageMb: 5120,
-  };
+  const limits = resolveCompanyLimits(company);
 
   if (resource === "vehicles") {
     const currentVehicles = await Vehicle.countDocuments({
       companyId,
       status: { $ne: "sold" },
     }).setOptions({ skipTenant: true });
-    if (currentVehicles >= limits.vehicles) {
+    if (currentVehicles + extra > limits.vehicles) {
       throw new AppError(
-        400,
-        "LIMIT_EXCEEDED",
-        `You have reached your limit of ${limits.vehicles} active vehicles. Please upgrade your subscription limit.`,
+        409,
+        "VEHICLE_LIMIT",
+        `This company can store ${limits.vehicles} active vehicles`,
       );
     }
   }

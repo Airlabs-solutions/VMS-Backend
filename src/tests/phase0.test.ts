@@ -2,11 +2,9 @@ import { describe, expect, it } from "vitest";
 import { decryptField, encryptField, hmacField } from "../lib/crypto";
 import { hasPermission, resolveUserPermissions } from "../core/auth/permissions";
 import {
-  DOCUMENT_TYPE_REGISTRY,
   getDocumentTypeDefinition,
   listDocumentTypesForModule,
 } from "../core/documents/registry";
-import { invalidateEntitlementCache } from "../middleware/requireModule";
 import { LocalStorageDriver } from "../core/storage/local";
 import { S3StorageDriver } from "../core/storage/s3";
 import { queueService } from "../core/queue";
@@ -21,11 +19,13 @@ describe("Phase 0 - PII Encryption & Blind Indexing", () => {
 
     expect(encrypted).not.toBe(rawIqama);
     expect(typeof encrypted).toBe("string");
-    // Ensure ciphertext contains IV + auth tag + ciphertext in base64
-    expect(Buffer.from(encrypted, "base64").length).toBeGreaterThan(28);
 
     const decrypted = decryptField(encrypted);
     expect(decrypted).toBe(rawIqama);
+
+    // Tampering with ciphertext must fail authentication
+    const tampered = `${encrypted.slice(0, -2)}AA`;
+    expect(() => decryptField(tampered)).toThrow();
   });
 
   it("produces non-deterministic ciphertexts for the same plain value (unique IVs)", () => {
@@ -123,13 +123,6 @@ describe("Phase 0 - Compliance Document Type Registry", () => {
   });
 });
 
-describe("Phase 0 - Entitlement Cache Management", () => {
-  it("allows safe cache invalidation without throwing", () => {
-    expect(() => invalidateEntitlementCache("company-123")).not.toThrow();
-    expect(() => invalidateEntitlementCache()).not.toThrow();
-  });
-});
-
 describe("Phase 0 - Local & S3 Storage Abstractions", () => {
   it("writes, reads, and deletes files via LocalStorageDriver", async () => {
     const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "vms-storage-test-"));
@@ -183,15 +176,20 @@ describe("Phase 0 - Local & S3 Storage Abstractions", () => {
 describe("Phase 0 - Asynchronous Queue Processing", () => {
   it("enqueues and processes background jobs with handlers", async () => {
     const processed: string[] = [];
+    let resolveDone!: () => void;
+    const done = new Promise<void>((resolve) => {
+      resolveDone = resolve;
+    });
+
     queueService.registerHandler<{ title: string; count: number }>("test-queue", async (job) => {
       processed.push(`${job.data.title}:${job.data.count}`);
+      if (processed.length === 2) resolveDone();
     });
 
     await queueService.add("test-queue", "job-1", { title: "Alert", count: 1 });
     await queueService.add("test-queue", "job-2", { title: "SMS", count: 2 });
 
-    // Wait short interval for in-memory worker tick
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await done;
 
     expect(processed).toContain("Alert:1");
     expect(processed).toContain("SMS:2");

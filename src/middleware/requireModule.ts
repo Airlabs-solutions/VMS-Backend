@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from "express";
 import type { Module } from "../config/constants";
+import { resolveCompanyModules } from "../core/tenant/limits";
 import { AppError } from "../lib/errors";
 import { Company } from "../modules/companies/model";
 
@@ -48,7 +49,7 @@ export function requireModule(moduleName: Module) {
         }
 
         cached = {
-          modules: company.modules && company.modules.length > 0 ? company.modules : ["fleet"],
+          modules: resolveCompanyModules(company),
           expiresAt: now + CACHE_TTL_MS,
         };
         entitlementCache.set(companyId, cached);

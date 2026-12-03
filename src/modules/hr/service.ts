@@ -42,7 +42,7 @@ function safeDecrypt(enc?: string | null): string {
 }
 
 export const employeeCreateBody = z.object({
-  employeeNumber: z.string().trim().min(1).max(40),
+  employeeNumber: z.string().trim().max(40).optional().default(""),
   nameEn: z.string().trim().min(2).max(120),
   nameAr: z.string().trim().max(120).optional().default(""),
   mobile: saudiMobile,
@@ -353,12 +353,18 @@ export async function listEmployees(query: Record<string, unknown>) {
   if (typeof query.department === "string" && query.department.trim()) {
     filter.department = query.department.trim();
   }
-  if (typeof query.expiring === "string" && query.expiring.trim()) {
+  const expiringParam =
+    typeof query.expiring === "string" && query.expiring.trim()
+      ? query.expiring.trim()
+      : typeof query.expiringWithinDays === "string" && query.expiringWithinDays.trim()
+        ? query.expiringWithinDays.trim()
+        : "";
+  if (expiringParam) {
     const now = new Date();
-    if (query.expiring === "expired") {
+    if (expiringParam === "expired") {
       filter.iqamaExpiry = { $lt: now };
     } else {
-      const days = Number(query.expiring);
+      const days = Number(expiringParam);
       if ([30, 60, 90].includes(days)) {
         filter.iqamaExpiry = { $lte: addDays(now, days) };
       }
@@ -367,7 +373,27 @@ export async function listEmployees(query: Record<string, unknown>) {
   if (typeof query.q === "string" && query.q.trim()) {
     const q = query.q.trim();
     const rx = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
-    filter.$or = [{ employeeNumber: rx }, { nameEn: rx }, { nameAr: rx }, { jobTitle: rx }, { department: rx }];
+    const digits = q.replace(/\D/g, "");
+    const orClauses: Record<string, unknown>[] = [
+      { employeeNumber: rx },
+      { nameEn: rx },
+      { nameAr: rx },
+      { jobTitle: rx },
+      { department: rx },
+      { branch: rx },
+      { mobileLast4: rx },
+    ];
+    if (/^[12]\d{9}$/.test(digits)) {
+      orClauses.push({ iqamaHash: hmacField(digits) });
+    }
+    if (digits.length >= 9 && digits.length <= 12) {
+      try {
+        orClauses.push({ mobileHash: hmacField(normalizeSaudiMobile(q)) });
+      } catch {
+        // Not a valid Saudi mobile format; ignore hash clause
+      }
+    }
+    filter.$or = orClauses;
   }
 
   const [rows, total] = await Promise.all([
@@ -383,10 +409,28 @@ export async function listEmployees(query: Record<string, unknown>) {
   );
 }
 
+async function nextEmployeeNumber(): Promise<string> {
+  const rows = await Employee.find({ employeeNumber: /^EMP-\d+$/i })
+    .select("employeeNumber")
+    .lean();
+  let max = 0;
+  for (const row of rows) {
+    const match = String(row.employeeNumber ?? "").match(/^EMP-(\d+)$/i);
+    if (match) {
+      const n = Number(match[1]);
+      if (n > max) max = n;
+    }
+  }
+  return `EMP-${String(max + 1).padStart(4, "0")}`;
+}
+
 export async function createEmployee(input: z.infer<typeof employeeCreateBody>) {
   const companyId = requireCompanyId();
   await assertWithinLimit(companyId, "employees");
 
+  const employeeNumber = input.employeeNumber?.trim()
+    ? input.employeeNumber.trim().toUpperCase()
+    : await nextEmployeeNumber();
   const mobile = normalizeSaudiMobile(input.mobile);
   const iqama = input.iqamaNumber.trim();
   const passport = input.passportNumber?.trim() || "";
@@ -399,7 +443,7 @@ export async function createEmployee(input: z.infer<typeof employeeCreateBody>) 
 
   try {
     const created = await Employee.create({
-      employeeNumber: input.employeeNumber.trim().toUpperCase(),
+      employeeNumber,
       nameEn: input.nameEn.trim(),
       nameAr: input.nameAr?.trim() ?? "",
       mobileEnc: encryptField(mobile),
@@ -544,14 +588,13 @@ export async function getEmployeeDetail(id: string, canReadSalary: boolean) {
     if (ctx.companyId && ctx.userId) {
       await AuditLog.create({
         companyId: ctx.companyId,
-        action: "READ",
+        action: "read",
         collectionName: "SalaryStructure",
         docId: String(emp._id),
         actorId: ctx.userId,
-        actorRole: ctx.role || "unknown",
         before: null,
         after: { employeeId: String(emp._id), action: "employee_profile_salary_read" },
-      }).catch(() => {});
+      });
     }
   }
 
